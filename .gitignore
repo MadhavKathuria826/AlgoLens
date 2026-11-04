@@ -160,6 +160,9 @@ next-env.d.ts
 # =========================
 take_screenshots.js
 take_screenshots_*.js
+take*.js
+take-*
+take_*
 take_screenshots/
 debug_steps.py
 debug_*.py

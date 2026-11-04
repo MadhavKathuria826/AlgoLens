@@ -9,7 +9,6 @@ from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from models import CodeExecutionRequest, CodeExecutionResponse
-from tracer import Tracer
 from parser import validate_code
 from leetcode_adapter import detect_entry_point, build_driver_code
 
@@ -208,12 +207,8 @@ def execute_code(request: CodeExecutionRequest, req: Request = None, res: Respon
                 return CodeExecutionResponse(steps=[], error=str(e), request_id=req_id)
             
     from avl_classifier import classify_avl
-    from avl_tracer import run_avl_tracer
     from rbt_classifier import classify_rbt
-    from rbt_tracer import run_rbt_tracer
     from trie_classifier import classify_trie
-    from trie_tracer import run_trie_tracer
-    from dp_tracer import run_dp_tracer
     from dp_classifier import classify_tabulation, classify_memoization
     try:
         avl_res = classify_avl(request.code)

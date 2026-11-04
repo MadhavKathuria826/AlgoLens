@@ -95,14 +95,13 @@ Renders a custom UI separate from standard data structures:
 *   *(Other Visualizers)*: `StackVisualizer.tsx`, `QueueVisualizer.tsx`, `DequeVisualizer.tsx`, `LinkedListVisualizer.tsx`.
 
 ### Core Application pages (`/frontend/src/app/`)
-*   `page.tsx`: The landing page layout, Canvas error boundary, routing controls, and iris reveal animation.
-*   `Environment.tsx`: Custom Cursor, CursorLight, Constellation particle field wrapper, and R3F material extend handlers.
-*   `shaders.ts`: The background warper simplex noise GLSL shaders.
-*   `studio/page.tsx`: The main Studio workspace UI and execution handler.
+*   `page.tsx`: The landing page layout, mechanical shutter transition, and hero visualizer preview.
+*   `studio/page.tsx`: The main Studio workspace UI, Monaco editor, canvas orchestration, and execution handler.
 
 ### Logic & Types
 *   `/frontend/src/utils/semanticAnalyzer.ts`: The behavioral heuristics engine.
-*   `/frontend/test_heap.ts`: Diagnostic TS script used for debugging math and layout logic.
+*   `/frontend/src/utils/eventProtocol.ts`: Client-side validation for AlgoLens universal events.
+*   `/frontend/src/types/events.ts`: TypeScript contracts for universal events and deltas.
 
 ---
 
