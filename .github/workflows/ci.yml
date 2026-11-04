@@ -2,9 +2,9 @@ name: AlgoLens Production CI/CD Pipeline
 
 on:
   push:
-    branches: [ main, architecture/event-runtime-migration ]
+    branches: [ main, v2.0, architecture/event-runtime-migration ]
   pull_request:
-    branches: [ main, architecture/event-runtime-migration ]
+    branches: [ main, v2.0, architecture/event-runtime-migration ]
 
 jobs:
   test-and-build:
