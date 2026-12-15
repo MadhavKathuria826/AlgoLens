@@ -458,14 +458,15 @@ class _PythonTracer:
             return self.source_lines[line_num - 1].strip()
         return None
 
-    def emit_event(self, event_type: str, payload: Dict[str, Any], line: Optional[int] = None) -> AlgoLensEvent:
+    def emit_event(self, event_type: str, payload: Dict[str, Any], line: Optional[int] = None, scope_id: Optional[str] = None) -> AlgoLensEvent:
+        target_scope_id = scope_id if scope_id is not None else self.active_scope_id
         if len(self.events) >= self.max_events - 1:
             trun_ev = AlgoLensEvent(
                 seq=self.seq,
                 line=line if line is not None else self.current_line,
                 event_type="TRACE_TRUNCATED",
                 frame_id=self.active_frame_id,
-                scope_id=self.active_scope_id,
+                scope_id=target_scope_id,
                 prev_line=self.prev_line_executed,
                 payload={"reason": "max_events limit reached", "max_limit": self.max_events}
             )
@@ -478,7 +479,7 @@ class _PythonTracer:
             line=line if line is not None else self.current_line,
             event_type=event_type,
             frame_id=self.active_frame_id,
-            scope_id=self.active_scope_id,
+            scope_id=target_scope_id,
             prev_line=self.prev_line_executed,
             payload=payload
         )
@@ -495,15 +496,22 @@ class _PythonTracer:
 
         # Scan local variables
         for name, val in list(frame.f_locals.items()):
-            # Filter internal symbols and functions/classes
-            if name.startswith("__") or inspect.isfunction(val) or inspect.isclass(val) or inspect.ismodule(val):
+            # Filter internal symbols, synthetic comprehension locals, typing aliases, and functions/classes
+            if (
+                name.startswith("__")
+                or name.startswith(".")
+                or inspect.isfunction(val)
+                or inspect.isclass(val)
+                or inspect.ismodule(val)
+                or getattr(val, "__module__", "") == "typing"
+            ):
                 continue
 
             u_val = self.registry.to_universal_value(val)
             u_dict = u_val.model_dump() if hasattr(u_val, "model_dump") else u_val.dict()
 
             if name not in frame_state.bindings:
-                # VAR_DECLARE
+                # VAR_DECLARE — Python locals belong to the function/module scope, not transient loop blocks
                 b_id = f"binding_{self.binding_seq}"
                 self.binding_seq += 1
                 frame_state.bindings[name] = (b_id, u_val)
@@ -516,7 +524,8 @@ class _PythonTracer:
                         "type_decl": type_name,
                         "value": u_dict
                     },
-                    line=event_line
+                    line=event_line,
+                    scope_id=frame_state.scope_id
                 )
             else:
                 b_id, old_u = frame_state.bindings[name]
@@ -560,6 +569,9 @@ class _PythonTracer:
 
         if event == "call":
             func_name = frame.f_code.co_name
+            # Skip synthetic generator/comprehension frames so active function locals stay visible
+            if func_name in ("<genexpr>", "<listcomp>", "<dictcomp>", "<setcomp>"):
+                return None
             if func_name == "<module>":
                 # Initial module entry
                 self.active_frame_id = "frame_0"
@@ -814,8 +826,21 @@ class PythonRuntimeProducer(LanguageRuntimeProducer):
             loop_ranges=loop_ranges
         )
 
+        from typing import Sequence, Mapping, Callable, Union
         stdout_capture = io.StringIO()
-        exec_env: Dict[str, Any] = {"__name__": "__main__"}
+        exec_env: Dict[str, Any] = {
+            "__name__": "__main__",
+            "List": List,
+            "Dict": Dict,
+            "Set": Set,
+            "Tuple": Tuple,
+            "Optional": Optional,
+            "Any": Any,
+            "Union": Union,
+            "Sequence": Sequence,
+            "Mapping": Mapping,
+            "Callable": Callable,
+        }
 
         t_exec_start = time.perf_counter()
         truncated = False

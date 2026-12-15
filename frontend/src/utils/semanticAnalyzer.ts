@@ -95,9 +95,10 @@ export class SemanticAnalyzer {
       const prevV = prevLocals[k];
       
       // Value-based mutation observations
-      if ((typeof v === 'string' && !v.startsWith('<')) || typeof v === 'number') {
-        const numVal = typeof v === 'number' ? v : parseInt(v as string, 10);
-        const prevNumVal = prevV === undefined ? undefined : (typeof prevV === 'number' ? prevV : parseInt(prevV as string, 10));
+      const isNumericStr = (val: any) => typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim());
+      if (typeof v === 'number' || isNumericStr(v)) {
+        const numVal = typeof v === 'number' ? v : Number((v as string).trim());
+        const prevNumVal = prevV === undefined ? undefined : (typeof prevV === 'number' ? prevV : (isNumericStr(prevV) ? Number((prevV as string).trim()) : NaN));
         
         if (!isNaN(numVal) && prevNumVal !== undefined && !isNaN(prevNumVal)) {
           const delta = numVal - prevNumVal;

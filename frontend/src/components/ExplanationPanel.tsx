@@ -47,7 +47,9 @@ export default function ExplanationPanel({ code, step, previousStep, eventsCount
   };
 
   const formatVal = (v: any) => {
-    if (Array.isArray(v)) return `[${v.join(', ')}]`;
+    if (v === undefined) return 'undefined';
+    if (Array.isArray(v)) return `[${v.map(x => typeof x === 'string' ? JSON.stringify(x) : String(x)).join(', ')}]`;
+    if (typeof v === 'string') return JSON.stringify(v);
     return String(v);
   };
 
@@ -57,8 +59,8 @@ export default function ExplanationPanel({ code, step, previousStep, eventsCount
   // Calculate State Changes
   const changes = [];
   for (const [k, v] of Object.entries(filteredCurrent)) {
-    if (filteredPrevious[k] !== v) {
-      changes.push({ name: k, old: filteredPrevious[k] || 'undefined', new: v });
+    if (JSON.stringify(filteredPrevious[k]) !== JSON.stringify(v)) {
+      changes.push({ name: k, old: filteredPrevious[k], new: v });
     }
   }
 

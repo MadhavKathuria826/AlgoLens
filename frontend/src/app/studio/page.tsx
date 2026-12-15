@@ -232,7 +232,7 @@ function StudioInner({ onBack }: { onBack?: () => void }) {
           setEvents([]);
         }
         setUserStdout(res.data.user_stdout || '');
-        const codeLines = code.split('\n');
+        const codeLines = targetCode.split('\n');
         
         const buildSemanticInputs = (s: any) => {
           let inputs: any = {};

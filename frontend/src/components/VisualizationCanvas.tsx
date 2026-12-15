@@ -13,6 +13,8 @@ import HeapVisualizer from './visualizers/HeapVisualizer';
 import Viewport from './Viewport';
 import DPVisualizer from './visualizers/DPVisualizer';
 import TrieVisualizer from './visualizers/TrieVisualizer';
+import StringVisualizer from './visualizers/StringVisualizer';
+import { analyzeStringListFrame, isInternalRef, isStringList } from '@/utils/stringAnalysis';
 
 export default function VisualizationCanvas({ step, steps = [], currentStepIdx = 0, code, isFullscreen, onToggleFullscreen, recurrenceRelations = [] }: any) {
   if (!step) {
@@ -68,19 +70,29 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
   let currentLineCode = "";
   if (code && effectiveStep && effectiveStep.line_number > 0) {
     const lines = code.split('\n');
-    currentLineCode = lines[effectiveStep.line_number - 1] || "";
-    const currentIndentation = currentLineCode.search(/\S/);
-    
-    for (let i = effectiveStep.line_number - 1; i >= 0; i--) {
-      const lineStr = lines[i];
-      if (!lineStr) continue;
-      const trimmed = lineStr.trim();
-      const indent = lineStr.search(/\S/);
-      
-      if ((trimmed.startsWith('for ') || trimmed.startsWith('while ')) && 
-          (i === effectiveStep.line_number - 1 || indent < (currentIndentation === -1 ? 999 : currentIndentation))) {
-        activeLoopLine = trimmed;
-        break;
+    // Driver lines appended by backend sit past the editor's line count (top-level module scope)
+    if (effectiveStep.line_number <= lines.length) {
+      currentLineCode = lines[effectiveStep.line_number - 1] || "";
+      const currentIndentation = currentLineCode.search(/\S/);
+      const effectiveIndent = currentIndentation === -1 ? 999 : currentIndentation;
+
+      for (let i = effectiveStep.line_number - 1; i >= 0; i--) {
+        const lineStr = lines[i];
+        if (!lineStr) continue;
+        const trimmed = lineStr.trim();
+        const indent = lineStr.search(/\S/);
+        if (indent === -1) continue;
+
+        // Stop if we crossed out to an enclosing def/class boundary
+        if ((trimmed.startsWith('def ') || trimmed.startsWith('class ')) && indent < effectiveIndent) {
+          break;
+        }
+
+        if ((trimmed.startsWith('for ') || trimmed.startsWith('while ')) &&
+            (i === effectiveStep.line_number - 1 || indent < effectiveIndent)) {
+          activeLoopLine = trimmed;
+          break;
+        }
       }
     }
   }
@@ -92,6 +104,29 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
   const hasTrie = effectiveStep.visualizations.some((v: any) => v.type === 'TRIE_METADATA');
   const hasTree = !hasTrie && (effectiveStep.isTreeAlgorithm || (effectiveStep.heap && Object.keys(effectiveStep.heap).some(k => effectiveStep.heap[k].fields && ('left' in effectiveStep.heap[k].fields || 'right' in effectiveStep.heap[k].fields))));
   const hasLinkedList = !hasTrie && (effectiveStep.isLinkedListAlgorithm || (!hasTree && effectiveStep.heap && Object.keys(effectiveStep.heap).some(k => effectiveStep.heap[k].fields && 'next' in effectiveStep.heap[k].fields)));
+
+  // Collect string-list row aliases (e.g., `j` in `for c, j in enumerate(strs)`) so we don't duplicate them as separate strips
+  const stringListRowAliases = new Set<string>();
+  const renderedStringNames = new Set<string>();
+  if (!hasTrie && !hasTree && !hasLinkedList) {
+    for (const vis of effectiveStep.visualizations) {
+      if (vis.type === 'Array' && vis.details && isStringList(vis.details.value)) {
+        const sem = step.semanticMemory?.[vis.details.name];
+        const role = sem?.primaryContainerRole;
+        if (role !== 'STACK' && role !== 'QUEUE' && role !== 'DEQUE' && role !== 'HEAP') {
+          const analysis = analyzeStringListFrame(vis.details.name, vis.details.value, activeLocals, code || '', currentLineCode);
+          Object.keys(analysis.rowAliasToIndex).forEach((alias) => stringListRowAliases.add(alias));
+        }
+      }
+    }
+    if (step.locals) {
+      for (const [k, v] of Object.entries(step.locals)) {
+        if (typeof v === 'string' && !isInternalRef(v) && !stringListRowAliases.has(k)) {
+          renderedStringNames.add(k);
+        }
+      }
+    }
+  }
 
   return (
     <div className="visualization-canvas-root relative w-full h-full flex flex-col">
@@ -146,7 +181,11 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                 if (hasTree || hasLinkedList) return null;
 
                 const isCurrentlyIterated = activeLoopLine.includes(vis.details.name);
-                const isDimmed = anyArrayIterated && !isCurrentlyIterated;
+                const isDimmed =
+                  vis.details.name !== 'result' &&
+                  anyArrayIterated &&
+                  !isCurrentlyIterated &&
+                  !currentLineCode.includes(vis.details.name);
                 
                 const semanticIdentity = step.semanticMemory?.[vis.details.name];
                 const isStack = semanticIdentity?.primaryContainerRole === 'STACK';
@@ -201,6 +240,18 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                   );
                 }
 
+                if (isStringList(vis.details.value)) {
+                  return (
+                    <StringVisualizer
+                      key={`strlist-${keyBase}`}
+                      data={{ ...vis.details, kind: 'string-list' }}
+                      locals={activeLocals}
+                      code={code || ''}
+                      currentLineCode={currentLineCode}
+                    />
+                  );
+                }
+
                 return (
                   <ArrayVisualizer 
                     key={`arr-${keyBase}`} 
@@ -230,7 +281,10 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                 if (hasRecursion) return null;
 
                 const validEntries = Object.entries(vis.details).filter(
-                  ([k, v]: any) => ((typeof v === 'string' && !v.startsWith('<function') && !v.startsWith('<module') && !v.startsWith('obj_')) || typeof v === 'number')
+                  ([k, v]: any) =>
+                    !renderedStringNames.has(k) &&
+                    !stringListRowAliases.has(k) &&
+                    ((typeof v === 'string' && !isInternalRef(v)) || typeof v === 'number' || typeof v === 'boolean')
                 );
 
                 if (validEntries.length === 0) return null;
@@ -244,12 +298,17 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                     className="glass p-6 rounded-xl border-blue-500/20 shadow-[0_0_20px_rgba(59,130,246,0.1)] flex flex-col gap-2"
                   >
                     <div className="text-xs text-blue-400 uppercase tracking-widest font-semibold border-b border-blue-500/20 pb-2 mb-2">Memory State</div>
-                    {validEntries.map(([k, v]: any) => (
-                      <div key={k} className="flex justify-between gap-8 font-mono text-lg">
-                        <span className="text-slate-300">{k}</span>
-                        <span className="text-emerald-400">{v}</span>
-                      </div>
-                    ))}
+                    {validEntries.map(([k, v]: any) => {
+                      const isSerializedObj = typeof step.locals?.[k] === 'object' && step.locals[k] !== null;
+                      return (
+                        <div key={k} className="flex justify-between gap-8 font-mono text-lg">
+                          <span className="text-slate-300">{k}</span>
+                          <span className="text-emerald-400">
+                            {typeof v === 'string' && !isSerializedObj ? JSON.stringify(v) : String(v)}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </motion.div>
                 );
               case 'Error':
@@ -262,6 +321,16 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                 return null;
             }
           })}
+          {Array.from(renderedStringNames).map((strKey) => (
+            <StringVisualizer
+              key={`str-${strKey}`}
+              data={{ name: strKey, value: step.locals[strKey], kind: 'string' }}
+              locals={activeLocals}
+              code={code || ''}
+              currentLineCode={currentLineCode}
+              isResult={strKey === 'result'}
+            />
+          ))}
         </AnimatePresence>
         </div>
       </Viewport>

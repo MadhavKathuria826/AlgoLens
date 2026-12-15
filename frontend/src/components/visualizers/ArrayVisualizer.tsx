@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { useRef, useEffect } from 'react';
+import { buildLengthsMap, extractSlices, extractSubscripts } from '@/utils/stringAnalysis';
 
 export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isDimmed, currentLineCode, visualType }: { data: any, locals: any, isCurrentlyIterated?: boolean, isDimmed?: boolean, currentLineCode?: string, visualType?: string }) {
   const prevLocalsRef = useRef<any>({});
@@ -138,10 +139,11 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
   const accessedIndices = new Set<string | number>();
 
   // 3. Pointer Extraction (Execution State as Source of Truth)
+  const isNumericValue = (val: any) => typeof val === 'number' || (typeof val === 'string' && /^-?\d+$/.test(val.trim()));
   if (locals) {
     for (const [k, v] of Object.entries(locals)) {
-      if ((typeof v === 'string' && !v.startsWith('<')) || typeof v === 'number') {
-        const numVal = typeof v === 'number' ? v : parseInt(v as string, 10);
+      if (isNumericValue(v)) {
+        const numVal = typeof v === 'number' ? v : parseInt((v as string).trim(), 10);
         if (!isNaN(numVal)) {
           if (memory[k]?.isIterator) {
             if (isMatrix) {
@@ -187,38 +189,51 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
     }
   }
 
-  // Parse currentLineCode for explicit array access like arr[j + 1]
+  // Parse currentLineCode for explicit array access (e.g., arr[j + 1]) and slices (e.g., nums[:i])
+  const lengthsMap = buildLengthsMap(locals || {});
+  const slices1D = !isMatrix
+    ? extractSlices(currentLineCode || '', data.name, locals || {}, lengthsMap, newArray.length)
+    : [];
+
   if (currentLineCode) {
-    const regex = new RegExp(`${data.name}\\[([^\\]]+)\\]`, 'g');
-    let match;
-    while ((match = regex.exec(currentLineCode)) !== null) {
-      const expr = match[1].trim();
-      let parsedExpr = expr;
-      
-      parsedExpr = parsedExpr.replace(/len\([^)]+\)/g, data.value.length.toString());
-      
-      if (locals) {
-        for (const [k, v] of Object.entries(locals)) {
-          if ((typeof v === 'string' && !v.startsWith('<')) || typeof v === 'number') {
-             const numVal = typeof v === 'number' ? v : parseInt(v as string, 10);
-             if (!isNaN(numVal)) {
-                const varRegex = new RegExp(`\\b${k}\\b`, 'g');
-                parsedExpr = parsedExpr.replace(varRegex, String(v));
-             }
-          }
+    if (!isMatrix) {
+      const subs = extractSubscripts(currentLineCode, data.name, locals || {}, lengthsMap, newArray.length);
+      for (const sub of subs) {
+        if (sub.index >= 0 && sub.index < newArray.length) {
+          if (!pointers[sub.index]) pointers[sub.index] = [];
+          pointers[sub.index].push(sub.expr);
+          accessedIndices.add(sub.index);
         }
       }
-      
-      try {
-        if (/^[0-9\s\+\-\*\/\(\)]+$/.test(parsedExpr)) {
-          const result = Math.floor(new Function(`return ${parsedExpr}`)());
-          if (!isNaN(result) && result >= 0 && result < data.value.length) {
-            if (!pointers[result]) pointers[result] = [];
-            pointers[result].push(expr);
-            accessedIndices.add(result);
+    } else {
+      const regex = new RegExp(`${data.name}\\[([^\\]]+)\\]`, 'g');
+      let match;
+      while ((match = regex.exec(currentLineCode)) !== null) {
+        const expr = match[1].trim();
+        let parsedExpr = expr;
+        parsedExpr = parsedExpr.replace(/len\([^)]+\)/g, data.value.length.toString());
+        if (locals) {
+          for (const [k, v] of Object.entries(locals)) {
+            if (isNumericValue(v)) {
+              const numVal = typeof v === 'number' ? v : parseInt((v as string).trim(), 10);
+              if (!isNaN(numVal)) {
+                const varRegex = new RegExp(`\\b${k}\\b`, 'g');
+                parsedExpr = parsedExpr.replace(varRegex, String(v));
+              }
+            }
           }
         }
-      } catch (e) {}
+        try {
+          if (/^[0-9\s\+\-\*\/\(\)]+$/.test(parsedExpr)) {
+            const result = Math.floor(new Function(`return ${parsedExpr}`)());
+            if (!isNaN(result) && result >= 0 && result < data.value.length) {
+              if (!pointers[result]) pointers[result] = [];
+              pointers[result].push(expr);
+              accessedIndices.add(result);
+            }
+          }
+        } catch (e) {}
+      }
     }
   }
 
@@ -227,22 +242,30 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
     pointers[idx] = Array.from(new Set(pointers[idx]));
   }
 
+  const isResult = data.name === 'result';
+
   return (
     <motion.div 
       ref={containerRef}
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: isDimmed ? 0.3 : 1, y: 0 }}
-      exit={{ opacity: 0, y: -20 }}
-      transition={{ duration: 0.3 }}
-      className={`flex flex-col items-center gap-12 my-8 w-full relative ${isDimmed ? 'grayscale-[50%]' : ''}`}
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: isDimmed ? 0.35 : 1, y: 0 }}
+      exit={{ opacity: 0, y: -16 }}
+      transition={{ duration: 0.25 }}
+      className={`flex flex-col items-center gap-4 my-6 w-full relative ${isDimmed ? 'grayscale-[40%]' : ''}`}
     >
-      <div className="flex flex-col items-center gap-1">
-        <div className="text-emerald-400 font-mono text-xl tracking-wider uppercase">
+      <div className="flex items-center gap-2.5">
+        <span className="text-emerald-400 font-mono text-xl tracking-wider">
           {data.name}
-        </div>
-        <div className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">
-          Array
-        </div>
+        </span>
+        <span
+          className={`text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 rounded-full border ${
+            isResult
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+          }`}
+        >
+          {isResult ? `Return · ${newArray.length}` : `Array · ${newArray.length}`}
+        </span>
       </div>
       
       {isMatrix ? (
@@ -311,71 +334,102 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
             </div>
           ))}
         </div>
+      ) : newArray.length === 0 ? (
+        <div className="px-4 py-2 rounded-xl border border-dashed border-slate-700 bg-slate-900/60 font-mono text-sm text-slate-400">
+          [] (empty array)
+        </div>
       ) : (
-        <div className="flex items-start gap-3 relative min-h-[140px]">
-          {trackedItems.map((item: any, idx: number) => {
-            const isCompared = accessedIndices.has(idx);
-            
-            const cellBgClass = isCompared 
-              ? 'border-blue-400 bg-blue-500/40 shadow-[0_0_20px_rgba(96,165,250,0.6)]' 
-              : 'border-emerald-500/50 bg-emerald-500/20 shadow-[0_0_20px_rgba(16,185,129,0.2)]';
+        <div className="flex flex-col items-center gap-3 max-w-full">
+          <div className="glass rounded-2xl border border-emerald-500/20 bg-slate-950/60 px-6 py-5 shadow-[0_0_30px_rgba(16,185,129,0.08)] overflow-x-auto max-w-full">
+            <div className="flex items-start gap-2.5 relative min-w-max pb-1">
+              {trackedItems.map((item: any, idx: number) => {
+                const isCompared = accessedIndices.has(idx);
+                const isSliced = slices1D.some((s) => idx >= s.start && idx < s.end);
+                const hasPointer = Boolean(pointers[idx] && pointers[idx].length > 0);
 
-            const slotBorderClass = isCompared 
-              ? 'border-blue-500/30' 
-              : 'border-emerald-500/20';
+                const cellBgClass = isCompared
+                  ? 'border-blue-400 bg-blue-500/30 text-white shadow-[0_0_16px_rgba(59,130,246,0.45)]'
+                  : isSliced || isResult
+                  ? 'border-emerald-400/80 bg-emerald-500/20 text-emerald-100 shadow-[0_0_14px_rgba(16,185,129,0.28)]'
+                  : hasPointer
+                  ? 'border-cyan-400/70 bg-cyan-500/15 text-cyan-50'
+                  : 'border-slate-700/80 bg-slate-900/70 text-slate-100';
 
-            return (
-              <div key={`slot-${idx}`} data-cell-idx={idx} className="flex flex-col items-center relative">
-                {/* Index Label */}
-                <div className="text-[10px] text-slate-500 font-mono mb-1">{idx}</div>
-                {/* Fixed Background Cell Slot */}
-                <div className={`w-16 h-16 cell-slot rounded border-2 border-dashed ${slotBorderClass} bg-black/10 flex items-center justify-center relative`}>
-                  {/* Movable Value Entity */}
-                  <motion.div
-                    key={`value-${item.id}`}
-                    layout={true}
-                    layoutId={`val-${data.name}-${item.id}`}
-                    transition={{ type: "spring", stiffness: 400, damping: 30 }}
-                    className={`absolute inset-0 border-2 flex items-center justify-center text-2xl font-mono text-white rounded z-10 transition-colors duration-300 ${cellBgClass}`}
-                  >
-                    {item.value}
-                  </motion.div>
-                </div>
-                
-                {/* Pointers Container */}
-                <div className="absolute top-[85px] left-1/2 -translate-x-1/2 flex flex-col items-center z-20">
-                  <AnimatePresence>
-                    {pointers[idx] && pointers[idx].length > 0 && (
+                const slotBorderClass = isCompared
+                  ? 'border-blue-500/30'
+                  : isSliced
+                  ? 'border-emerald-500/30'
+                  : 'border-slate-800/70';
+
+                return (
+                  <div key={`slot-${idx}`} data-cell-idx={idx} className="flex flex-col items-center relative">
+                    {/* Index Label */}
+                    <div className={`text-[11px] font-mono mb-1 ${isCompared || hasPointer ? 'text-blue-300 font-bold' : 'text-slate-500'}`}>
+                      {idx}
+                    </div>
+                    {/* Fixed Background Cell Slot */}
+                    <div className={`min-w-12 w-auto h-12 cell-slot rounded-lg border border-dashed ${slotBorderClass} bg-black/10 flex items-center justify-center relative`}>
+                      {/* Movable Value Entity */}
                       <motion.div
-                        layout
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        className="text-blue-400 text-sm leading-none -mt-1 mb-1"
-                      >
-                        ▲
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                  <div className="flex flex-col items-center gap-1">
-                    {pointers[idx] && pointers[idx].map((ptr: string) => (
-                      <motion.div
-                        key={ptr}
-                        layout
-                        layoutId={`ptr-label-${data.name}-${ptr}`}
-                        initial={{ opacity: 0, y: -10 }}
-                        animate={{ opacity: 1, y: 0 }}
+                        key={`value-${item.id}`}
+                        layout={true}
+                        layoutId={`val-${data.name}-${item.id}`}
                         transition={{ type: "spring", stiffness: 400, damping: 30 }}
-                        className="text-blue-300 bg-blue-900/40 px-1.5 py-0.5 rounded border border-blue-500/30 shadow-[0_0_10px_rgba(59,130,246,0.2)] font-mono text-xs font-semibold whitespace-nowrap"
+                        className={`w-full h-full px-3 border-2 flex items-center justify-center text-lg font-mono font-semibold rounded-lg z-10 transition-colors duration-300 whitespace-nowrap ${cellBgClass}`}
                       >
-                        {ptr}
+                        {item.value}
                       </motion.div>
-                    ))}
+                    </div>
+
+                    {/* Pointers Container */}
+                    {hasPointer && (
+                      <div className="flex flex-col items-center mt-1.5 z-20">
+                        <AnimatePresence>
+                          <motion.div
+                            layout
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            className="text-blue-400 text-[10px] leading-none mb-0.5"
+                          >
+                            ▲
+                          </motion.div>
+                        </AnimatePresence>
+                        <div className="flex flex-col items-center gap-1">
+                          {pointers[idx].map((ptr: string) => (
+                            <motion.div
+                              key={ptr}
+                              layout
+                              layoutId={`ptr-label-${data.name}-${ptr}`}
+                              initial={{ opacity: 0, y: -6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ type: "spring", stiffness: 400, damping: 30 }}
+                              className="text-blue-200 bg-blue-500/20 px-1.5 py-0.5 rounded border border-blue-400/40 font-mono text-[11px] font-semibold whitespace-nowrap"
+                            >
+                              {ptr}
+                            </motion.div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          </div>
+
+          {slices1D.length > 0 && (
+            <div className="flex flex-wrap gap-2 justify-center">
+              {slices1D.map((s, idx) => (
+                <span
+                  key={`arr-slice-${idx}`}
+                  className="px-3.5 py-1 rounded-lg border bg-emerald-500/15 border-emerald-500/40 text-emerald-200 font-mono text-xs"
+                >
+                  {s.expr} → [{newArray.slice(s.start, s.end).join(', ')}]
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
