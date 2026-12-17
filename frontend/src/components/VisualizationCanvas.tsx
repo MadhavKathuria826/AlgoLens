@@ -14,7 +14,7 @@ import Viewport from './Viewport';
 import DPVisualizer from './visualizers/DPVisualizer';
 import TrieVisualizer from './visualizers/TrieVisualizer';
 import StringVisualizer from './visualizers/StringVisualizer';
-import { analyze2DGridFrame, analyzeStringListFrame, isInternalRef, isStringList } from '@/utils/stringAnalysis';
+import { analyze2DGridFrame, analyzeStringListFrame, isInternalRef, isSpecialNumericSymbol, isStringList } from '@/utils/stringAnalysis';
 
 export default function VisualizationCanvas({ step, steps = [], currentStepIdx = 0, code, isFullscreen, onToggleFullscreen, recurrenceRelations = [] }: any) {
   if (!step) {
@@ -127,7 +127,7 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
     }
     if (step.locals) {
       for (const [k, v] of Object.entries(step.locals)) {
-        if (typeof v === 'string' && !isInternalRef(v) && !stringListRowAliases.has(k)) {
+        if (typeof v === 'string' && !isInternalRef(v) && !isSpecialNumericSymbol(v) && !stringListRowAliases.has(k)) {
           renderedStringNames.add(k);
         }
       }
@@ -315,7 +315,7 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                         <div key={k} className="flex justify-between gap-8 font-mono text-lg">
                           <span className="text-slate-300">{k}</span>
                           <span className="text-emerald-400">
-                            {typeof v === 'string' && !isSerializedObj ? JSON.stringify(v) : String(v)}
+                            {typeof v === 'string' && !isSerializedObj && !isSpecialNumericSymbol(v) ? JSON.stringify(v) : String(v)}
                           </span>
                         </div>
                       );

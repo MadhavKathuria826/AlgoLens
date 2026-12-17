@@ -81,8 +81,10 @@ class PythonObjectRegistry:
         if isinstance(val, int):
             return PrimitiveValue(type_name="int", value=val)
         if isinstance(val, float):
-            if math.isinf(val) or math.isnan(val):
-                return PrimitiveValue(type_name="float", value=str(val))
+            if math.isnan(val):
+                return PrimitiveValue(type_name="float", value="NaN")
+            if math.isinf(val):
+                return PrimitiveValue(type_name="float", value="∞" if val > 0 else "-∞")
             return PrimitiveValue(type_name="float", value=val)
         if isinstance(val, str):
             return PrimitiveValue(type_name="string", value=val)
@@ -421,7 +423,8 @@ class _PythonTracer:
         entry_func: str = "main",
         timeout_sec: float = 12.0,
         max_events: int = 50000,
-        loop_ranges: Optional[List[Tuple[int, int]]] = None
+        loop_ranges: Optional[List[Tuple[int, int]]] = None,
+        imported_names: Optional[Set[str]] = None
     ):
         self.source_code = source_code
         self.source_lines = source_code.splitlines()
@@ -430,6 +433,7 @@ class _PythonTracer:
         self.timeout_sec = timeout_sec
         self.max_events = max_events
         self.loop_ranges = loop_ranges or []
+        self.imported_names = imported_names or set()
 
         # Deterministic sequence generators (strictly 0-indexed per execution)
         self.seq = 0
@@ -494,10 +498,11 @@ class _PythonTracer:
 
         # Scan local variables
         for name, val in list(frame.f_locals.items()):
-            # Filter internal symbols, synthetic comprehension locals, typing aliases, and functions/routines/classes
+            # Filter internal symbols, synthetic comprehension locals, typing/imported symbols, and functions/routines/classes
             if (
                 name.startswith("__")
                 or name.startswith(".")
+                or (frame_state.func_name == "<module>" and name in self.imported_names)
                 or inspect.isroutine(val)
                 or inspect.isclass(val)
                 or inspect.ismodule(val)
@@ -797,6 +802,21 @@ class PythonRuntimeProducer(LanguageRuntimeProducer):
 
         loop_ranges = self._find_loop_ranges(tree)
 
+        # Collect module-level imported names that aren't explicitly reassigned so `from math import inf` doesn't clutter <module> locals
+        imported_names: Set[str] = set()
+        reassigned_names: Set[str] = set()
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    imported_names.add(alias.asname or alias.name.split(".")[0])
+            elif isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        reassigned_names.add(t.id)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                reassigned_names.add(node.target.id)
+        imported_names -= reassigned_names
+
         # Step 2: Compile Bytecode
         user_filename = "<user_program.py>"
         try:
@@ -821,7 +841,8 @@ class PythonRuntimeProducer(LanguageRuntimeProducer):
             entry_func=entry_func,
             timeout_sec=timeout_sec,
             max_events=max_events,
-            loop_ranges=loop_ranges
+            loop_ranges=loop_ranges,
+            imported_names=imported_names,
         )
 
         from typing import Sequence, Mapping, Callable, Union

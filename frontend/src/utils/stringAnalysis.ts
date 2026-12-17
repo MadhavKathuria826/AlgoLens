@@ -14,6 +14,10 @@ export function isInternalRef(val: unknown): boolean {
   );
 }
 
+export function isSpecialNumericSymbol(val: unknown): boolean {
+  return val === '∞' || val === '-∞' || val === 'NaN';
+}
+
 export function isStringList(val: unknown): val is string[] {
   return (
     Array.isArray(val) &&
