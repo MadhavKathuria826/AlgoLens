@@ -30,15 +30,13 @@ else:
         "http://127.0.0.1:3000",
         "https://www.algolens.in",
         "https://algolens.in",
-        "https://algolens.dev",
-        "https://algolens.vercel.app"
     ]
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
-    allow_origin_regex=r"^https://([a-zA-Z0-9-]+\.)?(algolens\.in|algolens\.dev)$",
-    allow_credentials=True,
+    allow_origin_regex=r"^https://(www\.)?algolens\.in$",
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["X-Request-ID"]

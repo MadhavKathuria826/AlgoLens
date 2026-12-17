@@ -14,7 +14,7 @@ services:
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: CORS_ORIGINS
-        value: "http://localhost:3000,http://127.0.0.1:3000,https://www.algolens.in,https://algolens.in,https://algolens.dev,https://algolens.vercel.app"
+        value: "http://localhost:3000,http://127.0.0.1:3000,https://www.algolens.in,https://algolens.in"
 
   # AlgoLens Frontend Service (Next.js 16)
   - type: web
