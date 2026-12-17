@@ -5,7 +5,7 @@ Translates reconstructed UniversalRuntimeState into legacy Step models expected 
 
 import copy
 import json
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Set
 from models import Step, VisualizationData
 from event_models import AlgoLensEvent, UniversalValue, PrimitiveValue, ObjectRef, NullRef, DanglingRef, Uninitialized, ReferenceRef
 from state_reducer import UniversalRuntimeState, UniversalStateReducer
@@ -47,6 +47,40 @@ class EventToStepAdapter:
             return [self.serialize_value(v) for v in val]
         return val
 
+    def _resolve_container_value(self, val: Any, visited: Optional[Set[str]] = None, depth: int = 0) -> Any:
+        """Recursively resolves nested container ObjectRefs (lists, tuples, dicts, sets) for locals/visualizations."""
+        if visited is None:
+            visited = set()
+        if isinstance(val, ObjectRef) and val.object_id in self.state.heap:
+            obj_id = val.object_id
+            heap_obj = self.state.heap[obj_id]
+            if not heap_obj.is_alive:
+                return f"<dangling:{obj_id}>"
+            if obj_id in visited or depth > 10:
+                return obj_id
+            next_visited = visited | {obj_id}
+            if heap_obj.type_name in ("list", "tuple"):
+                len_field = heap_obj.fields.get("length")
+                length = len_field.value if hasattr(len_field, "value") else (int(len_field) if len_field is not None else 0)
+                return [
+                    self._resolve_container_value(heap_obj.fields.get(str(i)), next_visited, depth + 1)
+                    for i in range(length)
+                ]
+            elif heap_obj.type_name == "dict":
+                return {
+                    fk: self._resolve_container_value(fv, next_visited, depth + 1)
+                    for fk, fv in heap_obj.fields.items()
+                    if fk not in ("size", "length")
+                }
+            elif heap_obj.type_name == "set":
+                return [
+                    self._resolve_container_value(fv, next_visited, depth + 1)
+                    for fk, fv in heap_obj.fields.items()
+                    if fk not in ("size", "length")
+                ]
+            return obj_id
+        return self.serialize_value(val)
+
     def state_to_step(self, event_type: str = "line", container_types: Dict[str, str] = None) -> Step:
         if container_types is None:
             container_types = {}
@@ -61,33 +95,7 @@ class EventToStepAdapter:
                 c_data = self.state.containers[name]
                 locals_snapshot[name] = copy.deepcopy(c_data["elements"])
             else:
-                if isinstance(binding.value, ObjectRef) and binding.value.object_id in self.state.heap and not self.state.heap[binding.value.object_id].is_alive:
-                    locals_snapshot[name] = f"<dangling:{binding.value.object_id}>"
-                elif isinstance(binding.value, ObjectRef) and binding.value.object_id in self.state.heap:
-                    heap_obj = self.state.heap[binding.value.object_id]
-                    if heap_obj.type_name == "list":
-                        len_field = heap_obj.fields.get("length")
-                        length = len_field.value if hasattr(len_field, "value") else (int(len_field) if len_field is not None else 0)
-                        locals_snapshot[name] = [
-                            self.serialize_value(heap_obj.fields.get(str(i)))
-                            for i in range(length)
-                        ]
-                    elif heap_obj.type_name == "dict":
-                        locals_snapshot[name] = {
-                            fk: self.serialize_value(fv)
-                            for fk, fv in heap_obj.fields.items()
-                            if fk not in ("size", "length")
-                        }
-                    elif heap_obj.type_name == "set":
-                        locals_snapshot[name] = [
-                            self.serialize_value(fv)
-                            for fk, fv in heap_obj.fields.items()
-                            if fk not in ("size", "length")
-                        ]
-                    else:
-                        locals_snapshot[name] = self.serialize_value(binding.value)
-                else:
-                    locals_snapshot[name] = self.serialize_value(binding.value)
+                locals_snapshot[name] = self._resolve_container_value(binding.value)
 
         # Also populate any containers not directly in bindings
         for c_id, c_data in self.state.containers.items():

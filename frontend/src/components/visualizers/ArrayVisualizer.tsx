@@ -1,32 +1,24 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { useRef, useEffect } from 'react';
-import { buildLengthsMap, extractSlices, extractSubscripts } from '@/utils/stringAnalysis';
+import { analyze2DGridFrame, buildLengthsMap, extractSlices, extractSubscripts } from '@/utils/stringAnalysis';
 
-export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isDimmed, currentLineCode, visualType }: { data: any, locals: any, isCurrentlyIterated?: boolean, isDimmed?: boolean, currentLineCode?: string, visualType?: string }) {
-  const prevLocalsRef = useRef<any>({});
-  
-  useEffect(() => {
-    prevLocalsRef.current = locals || {};
-  }, [locals]);
-
-  const prevLocals = prevLocalsRef.current;
-
+export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isDimmed, code = '', currentLineCode, visualType }: { data: any, locals: any, isCurrentlyIterated?: boolean, isDimmed?: boolean, code?: string, currentLineCode?: string, visualType?: string }) {
   type PointerIdentity = { confidence: number; isIterator: boolean; };
   const semanticMemoryRef = useRef<Record<string, PointerIdentity>>({});
 
   useEffect(() => {
     if (locals) {
-       for (const k of Object.keys(semanticMemoryRef.current)) {
-          if (locals[k] === undefined) {
-             delete semanticMemoryRef.current[k];
-          }
-       }
+      for (const k of Object.keys(semanticMemoryRef.current)) {
+        if (locals[k] === undefined) {
+          delete semanticMemoryRef.current[k];
+        }
+      }
     }
   }, [locals]);
 
   const memory = semanticMemoryRef.current;
 
-  const isMatrix = Array.isArray(data.value) && data.value.length > 0 && Array.isArray(data.value[0]);
+  const isMatrix = Array.isArray(data.value) && data.value.length > 0 && data.value.some((r: any) => Array.isArray(r));
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -135,104 +127,41 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
 
   // Map of index -> array of pointer names
   const pointers: Record<string | number, string[]> = {};
-  const accumulators: { name: string; value: string; changed: boolean }[] = [];
   const accessedIndices = new Set<string | number>();
 
   // 3. Pointer Extraction (Execution State as Source of Truth)
   const isNumericValue = (val: any) => typeof val === 'number' || (typeof val === 'string' && /^-?\d+$/.test(val.trim()));
-  if (locals) {
+  const matrixAnalysis = isMatrix
+    ? analyze2DGridFrame(data.name, newArray, locals || {}, code, currentLineCode || '')
+    : null;
+
+  if (locals && !isMatrix) {
     for (const [k, v] of Object.entries(locals)) {
       if (isNumericValue(v)) {
         const numVal = typeof v === 'number' ? v : parseInt((v as string).trim(), 10);
-        if (!isNaN(numVal)) {
-          if (memory[k]?.isIterator) {
-            if (isMatrix) {
-              let foundInMatrix = false;
-              for (let r = 0; r < data.value.length; r++) {
-                for (let c = 0; c < data.value[r].length; c++) {
-                  if (parseInt(data.value[r][c], 10) === numVal) {
-                    const key = `${r}-${c}`;
-                    if (!pointers[key]) pointers[key] = [];
-                    pointers[key].push(k);
-                    foundInMatrix = true;
-                  }
-                }
-              }
-              if (!foundInMatrix) {
-                 accumulators.push({
-                   name: k,
-                   value: String(v),
-                   changed: prevLocals[k] !== undefined && prevLocals[k] !== v
-                 });
-              }
-            } else {
-              if (numVal >= 0 && numVal < data.value.length) {
-                if (!pointers[numVal]) pointers[numVal] = [];
-                pointers[numVal].push(k);
-              } else {
-                accumulators.push({
-                  name: k,
-                  value: String(v),
-                  changed: prevLocals[k] !== undefined && prevLocals[k] !== v
-                });
-              }
-            }
-          } else {
-            accumulators.push({
-              name: k,
-              value: String(v),
-              changed: prevLocals[k] !== undefined && prevLocals[k] !== v
-            });
+        if (!isNaN(numVal) && memory[k]?.isIterator) {
+          if (numVal >= 0 && numVal < data.value.length) {
+            if (!pointers[numVal]) pointers[numVal] = [];
+            pointers[numVal].push(k);
           }
         }
       }
     }
   }
 
-  // Parse currentLineCode for explicit array access (e.g., arr[j + 1]) and slices (e.g., nums[:i])
+  // Parse currentLineCode for explicit 1D array access (e.g., arr[j + 1]) and slices (e.g., nums[:i])
   const lengthsMap = buildLengthsMap(locals || {});
   const slices1D = !isMatrix
     ? extractSlices(currentLineCode || '', data.name, locals || {}, lengthsMap, newArray.length)
     : [];
 
-  if (currentLineCode) {
-    if (!isMatrix) {
-      const subs = extractSubscripts(currentLineCode, data.name, locals || {}, lengthsMap, newArray.length);
-      for (const sub of subs) {
-        if (sub.index >= 0 && sub.index < newArray.length) {
-          if (!pointers[sub.index]) pointers[sub.index] = [];
-          pointers[sub.index].push(sub.expr);
-          accessedIndices.add(sub.index);
-        }
-      }
-    } else {
-      const regex = new RegExp(`${data.name}\\[([^\\]]+)\\]`, 'g');
-      let match;
-      while ((match = regex.exec(currentLineCode)) !== null) {
-        const expr = match[1].trim();
-        let parsedExpr = expr;
-        parsedExpr = parsedExpr.replace(/len\([^)]+\)/g, data.value.length.toString());
-        if (locals) {
-          for (const [k, v] of Object.entries(locals)) {
-            if (isNumericValue(v)) {
-              const numVal = typeof v === 'number' ? v : parseInt((v as string).trim(), 10);
-              if (!isNaN(numVal)) {
-                const varRegex = new RegExp(`\\b${k}\\b`, 'g');
-                parsedExpr = parsedExpr.replace(varRegex, String(v));
-              }
-            }
-          }
-        }
-        try {
-          if (/^[0-9\s\+\-\*\/\(\)]+$/.test(parsedExpr)) {
-            const result = Math.floor(new Function(`return ${parsedExpr}`)());
-            if (!isNaN(result) && result >= 0 && result < data.value.length) {
-              if (!pointers[result]) pointers[result] = [];
-              pointers[result].push(expr);
-              accessedIndices.add(result);
-            }
-          }
-        } catch (e) {}
+  if (currentLineCode && !isMatrix) {
+    const subs = extractSubscripts(currentLineCode, data.name, locals || {}, lengthsMap, newArray.length);
+    for (const sub of subs) {
+      if (sub.index >= 0 && sub.index < newArray.length) {
+        if (!pointers[sub.index]) pointers[sub.index] = [];
+        pointers[sub.index].push(sub.expr);
+        accessedIndices.add(sub.index);
       }
     }
   }
@@ -243,6 +172,17 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
   }
 
   const isResult = data.name === 'result';
+  const maxMatrixCols = isMatrix
+    ? newArray.reduce((m: number, r: any) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)
+    : 0;
+  const maxMatrixCellLen = isMatrix
+    ? newArray.reduce((m: number, r: any) => {
+        if (!Array.isArray(r)) return m;
+        return Math.max(m, ...r.map((c: any) => String(c ?? '').length));
+      }, 1)
+    : 1;
+  const matrixCellWidthClass =
+    maxMatrixCellLen <= 2 ? 'w-11' : maxMatrixCellLen <= 4 ? 'w-14' : 'w-16';
 
   return (
     <motion.div 
@@ -264,77 +204,224 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
               : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
           }`}
         >
-          {isResult ? `Return · ${newArray.length}` : `Array · ${newArray.length}`}
+          {isMatrix
+            ? `Matrix · ${newArray.length}×${maxMatrixCols}`
+            : isResult
+            ? `Return · ${newArray.length}`
+            : `Array · ${newArray.length}`}
         </span>
       </div>
       
-      {isMatrix ? (
-        <div className="flex flex-col items-center gap-2 relative min-h-[140px]">
-          {trackedItems.map((rowItem: any, rIdx: number) => (
-            <div key={`row-slot-${rIdx}`} className="flex items-start gap-3">
-              {rowItem.value.map((cell: any, cIdx: number) => {
-                const key = `${rIdx}-${cIdx}`;
-                const isCompared = accessedIndices.has(key);
-                
-                const cellBgClass = isCompared 
-                  ? 'border-blue-400 bg-blue-500/40 shadow-[0_0_20px_rgba(96,165,250,0.6)]' 
-                  : 'border-emerald-500/50 bg-emerald-500/20 shadow-[0_0_20px_rgba(16,185,129,0.2)]';
+      {isMatrix && matrixAnalysis ? (() => {
+        const colIndices = Array.from({ length: maxMatrixCols }, (_, idx) => idx);
+        const accessedSet = new Set(matrixAnalysis.accessedCells.map((c) => `${c.row}-${c.col}`));
+        const oobSet = new Set(matrixAnalysis.outOfBoundsCells.map((c) => `${c.row}-${c.col}`));
 
-                const slotBorderClass = isCompared 
-                  ? 'border-blue-500/30' 
-                  : 'border-emerald-500/20';
-
-                return (
-                  <div key={key} data-cell-coord={`${rIdx}-${cIdx}`} className="flex flex-col items-center relative">
-                    {/* Index Label */}
-                    <div className="text-[10px] text-slate-500 font-mono mb-1">{rIdx},{cIdx}</div>
-                    {/* Fixed Background Cell Slot */}
-                    <div className={`w-16 h-16 cell-slot rounded border-2 border-dashed ${slotBorderClass} bg-black/10 flex items-center justify-center relative`}>
-                      <motion.div
-                        layout={true}
-                        className={`absolute inset-0 border-2 flex items-center justify-center text-2xl font-mono text-white rounded z-10 transition-colors duration-300 ${cellBgClass}`}
-                      >
-                        {cell}
-                      </motion.div>
+        return (
+          <div className="flex flex-col items-center gap-3 max-w-full">
+            <div className="glass rounded-2xl border border-emerald-500/20 bg-slate-950/60 px-6 py-5 shadow-[0_0_30px_rgba(16,185,129,0.08)] overflow-x-auto max-w-full">
+              <div className="flex flex-col gap-2.5 min-w-max">
+                {/* Column Pointers + Column Index Header */}
+                {maxMatrixCols > 0 && (
+                  <div className="flex items-end gap-2">
+                    <div className="w-36 shrink-0 text-[10px] font-mono uppercase tracking-widest text-slate-500 text-right pr-2 pb-1">
+                      row \ col
                     </div>
-                    
-                    <div className="absolute top-[85px] left-1/2 -translate-x-1/2 flex flex-col items-center z-20">
-                      <AnimatePresence>
-                        {pointers[key] && pointers[key].length > 0 && (
-                          <motion.div
-                            layout
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="text-blue-400 text-sm leading-none -mt-1 mb-1"
+                    <div className="flex gap-1.5">
+                      {colIndices.map((colIdx) => {
+                        const ptrs = matrixAnalysis.colPointers[colIdx] || [];
+                        const isColActive =
+                          ptrs.length > 0 ||
+                          matrixAnalysis.accessedCells.some((c) => c.col === colIdx) ||
+                          matrixAnalysis.outOfBoundsCells.some((c) => c.col === colIdx);
+
+                        return (
+                          <div
+                            key={`mat-col-hdr-${colIdx}`}
+                            className={`${matrixCellWidthClass} flex flex-col items-center justify-end gap-1`}
                           >
-                            ▲
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
-                      <div className="flex flex-col items-center gap-1">
-                        {pointers[key] && pointers[key].map((ptr: string) => (
-                          <motion.div
-                            key={ptr}
-                            layout
-                            layoutId={`ptr-label-${data.name}-${ptr}`}
-                            initial={{ opacity: 0, y: -10 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ type: "spring", stiffness: 400, damping: 30 }}
-                            className="text-blue-300 bg-blue-900/40 px-1.5 py-0.5 rounded border border-blue-500/30 shadow-[0_0_10px_rgba(59,130,246,0.2)] font-mono text-xs font-semibold whitespace-nowrap"
-                          >
-                            {ptr}
-                          </motion.div>
-                        ))}
-                      </div>
+                            <AnimatePresence>
+                              {ptrs.length > 0 && (
+                                <motion.div
+                                  key={`mat-col-ptr-${colIdx}-${ptrs.join(',')}`}
+                                  initial={{ opacity: 0, y: -6 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0 }}
+                                  className="flex flex-col items-center"
+                                >
+                                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-mono text-[11px] font-semibold whitespace-nowrap">
+                                    {ptrs.join(', ')}
+                                  </span>
+                                  <span className="text-cyan-400 text-[10px] leading-none mt-0.5">▼</span>
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                            <span
+                              className={`text-[11px] font-mono ${
+                                isColActive ? 'text-cyan-300 font-bold' : 'text-slate-500'
+                              }`}
+                            >
+                              {colIdx}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                );
-              })}
+                )}
+
+                {/* Rows */}
+                {newArray.map((rowArr: any[], rIdx: number) => {
+                  const safeRow = Array.isArray(rowArr) ? rowArr : [];
+                  const rowPtrs = matrixAnalysis.rowPointers[rIdx] || [];
+                  const rowAliases = matrixAnalysis.rowAliases[rIdx] || [];
+                  const isRowActive =
+                    rowPtrs.length > 0 ||
+                    rowAliases.length > 0 ||
+                    matrixAnalysis.accessedCells.some((c) => c.row === rIdx);
+                  const activeSlices = matrixAnalysis.rowSlices.filter((s) => s.rowIdx === rIdx);
+
+                  return (
+                    <div
+                      key={`mat-row-${rIdx}`}
+                      className={`flex items-center gap-2 rounded-xl px-2 py-1.5 transition-colors ${
+                        isRowActive ? 'bg-emerald-500/5 ring-1 ring-emerald-500/20' : ''
+                      }`}
+                    >
+                      {/* Row index + row pointers */}
+                      <div className="w-36 shrink-0 flex items-center justify-end gap-1.5 pr-2">
+                        {rowAliases.map((alias) => (
+                          <span
+                            key={`mat-alias-${rIdx}-${alias}`}
+                            className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200 font-mono text-[11px] font-semibold"
+                          >
+                            {alias}
+                          </span>
+                        ))}
+                        {rowPtrs.map((ptr) => (
+                          <span
+                            key={`mat-rptr-${rIdx}-${ptr}`}
+                            className="px-1.5 py-0.5 rounded bg-blue-500/20 border border-blue-400/40 text-blue-200 font-mono text-[11px] font-semibold"
+                          >
+                            {ptr}
+                          </span>
+                        ))}
+                        <span
+                          className={`font-mono text-xs px-1.5 py-0.5 rounded ${
+                            isRowActive
+                              ? 'text-emerald-200 bg-slate-800 border border-emerald-500/30 font-bold'
+                              : 'text-slate-400 bg-slate-900/70'
+                          }`}
+                        >
+                          [{rIdx}]
+                        </span>
+                      </div>
+
+                      {/* Cells */}
+                      <div className="flex gap-1.5 items-center">
+                        {safeRow.length === 0 ? (
+                          <div className="h-11 px-3 rounded-lg border border-dashed border-slate-700 bg-slate-900/50 flex items-center text-xs font-mono text-slate-500">
+                            [] (empty)
+                          </div>
+                        ) : (
+                          colIndices.map((colIdx) => {
+                            if (colIdx >= safeRow.length) {
+                              const isOob = oobSet.has(`${rIdx}-${colIdx}`);
+                              return (
+                                <div
+                                  key={`mat-empty-${rIdx}-${colIdx}`}
+                                  className={`${matrixCellWidthClass} h-11 rounded-lg border border-dashed flex items-center justify-center font-mono text-[10px] ${
+                                    isOob
+                                      ? 'border-rose-400 bg-rose-500/20 text-rose-300 shadow-[0_0_15px_rgba(244,63,94,0.35)]'
+                                      : 'border-slate-800/70 bg-slate-950/30 text-slate-700'
+                                  }`}
+                                >
+                                  {isOob ? 'END' : '·'}
+                                </div>
+                              );
+                            }
+
+                            const cellVal = safeRow[colIdx];
+                            const isAccessed = accessedSet.has(`${rIdx}-${colIdx}`);
+                            const isInSlice = activeSlices.some((s) => colIdx >= s.start && colIdx < s.end);
+                            const isColPointer = (matrixAnalysis.colPointers[colIdx]?.length || 0) > 0;
+
+                            let cellStyle = 'border-slate-700/80 bg-slate-900/70 text-slate-100';
+                            if (isAccessed && matrixAnalysis.comparison) {
+                              cellStyle = matrixAnalysis.comparison.matched
+                                ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100 shadow-[0_0_16px_rgba(16,185,129,0.4)]'
+                                : 'border-rose-400 bg-rose-500/25 text-rose-100 shadow-[0_0_16px_rgba(244,63,94,0.45)]';
+                            } else if (isAccessed) {
+                              cellStyle =
+                                'border-blue-400 bg-blue-500/25 text-white shadow-[0_0_16px_rgba(59,130,246,0.45)]';
+                            } else if (isInSlice) {
+                              cellStyle =
+                                'border-emerald-400/80 bg-emerald-500/20 text-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.25)]';
+                            } else if (isColPointer) {
+                              cellStyle = 'border-cyan-500/40 bg-cyan-500/10 text-cyan-100';
+                            }
+
+                            return (
+                              <motion.div
+                                key={`mat-cell-${rIdx}-${colIdx}`}
+                                data-cell-coord={`${rIdx}-${colIdx}`}
+                                animate={isAccessed ? { scale: [1, 1.06, 1] } : { scale: 1 }}
+                                transition={{ duration: 0.25 }}
+                                className={`${matrixCellWidthClass} h-11 px-1.5 rounded-lg border-2 flex items-center justify-center font-mono text-base font-semibold transition-colors whitespace-nowrap ${cellStyle}`}
+                              >
+                                {typeof cellVal === 'object' ? JSON.stringify(cellVal) : String(cellVal)}
+                              </motion.div>
+                            );
+                          })
+                        )}
+                        <span className="ml-2 text-[11px] font-mono text-slate-500">
+                          len={safeRow.length}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          ))}
-        </div>
-      ) : newArray.length === 0 ? (
+
+            {/* Active Comparison or Slice Banner */}
+            {(matrixAnalysis.comparison || matrixAnalysis.rowSlices.length > 0) && (
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {matrixAnalysis.comparison && (
+                  <div
+                    className={`px-3.5 py-1.5 rounded-lg border font-mono text-xs flex items-center gap-2 ${
+                      matrixAnalysis.comparison.matched
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    }`}
+                  >
+                    <span>
+                      {matrixAnalysis.comparison.leftLabel} ({String(matrixAnalysis.comparison.leftVal)})
+                    </span>
+                    <span className="font-bold">
+                      {matrixAnalysis.comparison.matched ? '==' : '!='}
+                    </span>
+                    <span>
+                      {matrixAnalysis.comparison.rightLabel} ({String(matrixAnalysis.comparison.rightVal)})
+                    </span>
+                  </div>
+                )}
+
+                {matrixAnalysis.rowSlices.map((s, idx) => (
+                  <div
+                    key={`mat-slice-badge-${idx}`}
+                    className="px-3.5 py-1.5 rounded-lg border bg-emerald-500/15 border-emerald-500/40 text-emerald-200 font-mono text-xs"
+                  >
+                    {s.expr} → [{(Array.isArray(newArray[s.rowIdx ?? 0]) ? newArray[s.rowIdx ?? 0] : [])
+                      .slice(s.start, s.end)
+                      .join(', ')}]
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })() : newArray.length === 0 ? (
         <div className="px-4 py-2 rounded-xl border border-dashed border-slate-700 bg-slate-900/60 font-mono text-sm text-slate-400">
           [] (empty array)
         </div>
@@ -430,39 +517,6 @@ export default function ArrayVisualizer({ data, locals, isCurrentlyIterated, isD
               ))}
             </div>
           )}
-        </div>
-      )}
-
-      {/* Accumulators Section */}
-      {isCurrentlyIterated && accumulators.length > 0 && (
-        <div className="mt-8 flex flex-col items-center border-t border-white/5 pt-8 w-full max-w-lg">
-          <div className="text-xs text-slate-500 uppercase tracking-widest mb-6">Running State</div>
-          <div className="flex flex-wrap justify-center gap-6">
-            {accumulators.map((acc) => (
-              <motion.div
-                key={acc.name}
-                initial={{ scale: 1 }}
-                animate={acc.changed ? { 
-                  scale: [1, 1.1, 1],
-                  backgroundColor: ['rgba(16, 185, 129, 0.1)', 'rgba(16, 185, 129, 0.4)', 'rgba(16, 185, 129, 0.1)'],
-                  borderColor: ['rgba(16, 185, 129, 0.2)', 'rgba(16, 185, 129, 0.8)', 'rgba(16, 185, 129, 0.2)']
-                } : {}}
-                transition={{ duration: 0.5 }}
-                className="flex flex-col items-center bg-emerald-500/10 border border-emerald-500/20 px-6 py-4 rounded-xl shadow-lg relative overflow-hidden"
-              >
-                {acc.changed && (
-                  <motion.div 
-                    initial={{ opacity: 0.8, scale: 1 }}
-                    animate={{ opacity: 0, scale: 2 }}
-                    transition={{ duration: 0.6 }}
-                    className="absolute inset-0 bg-emerald-400/20 rounded-xl"
-                  />
-                )}
-                <span className="text-emerald-500/70 font-mono text-xs mb-1 uppercase tracking-wider">{acc.name}</span>
-                <span className="text-emerald-50 font-mono text-3xl tracking-tight">{acc.value}</span>
-              </motion.div>
-            ))}
-          </div>
         </div>
       )}
     </motion.div>

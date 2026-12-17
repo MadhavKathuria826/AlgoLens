@@ -14,7 +14,7 @@ import Viewport from './Viewport';
 import DPVisualizer from './visualizers/DPVisualizer';
 import TrieVisualizer from './visualizers/TrieVisualizer';
 import StringVisualizer from './visualizers/StringVisualizer';
-import { analyzeStringListFrame, isInternalRef, isStringList } from '@/utils/stringAnalysis';
+import { analyze2DGridFrame, analyzeStringListFrame, isInternalRef, isStringList } from '@/utils/stringAnalysis';
 
 export default function VisualizationCanvas({ step, steps = [], currentStepIdx = 0, code, isFullscreen, onToggleFullscreen, recurrenceRelations = [] }: any) {
   if (!step) {
@@ -105,17 +105,23 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
   const hasTree = !hasTrie && (effectiveStep.isTreeAlgorithm || (effectiveStep.heap && Object.keys(effectiveStep.heap).some(k => effectiveStep.heap[k].fields && ('left' in effectiveStep.heap[k].fields || 'right' in effectiveStep.heap[k].fields))));
   const hasLinkedList = !hasTrie && (effectiveStep.isLinkedListAlgorithm || (!hasTree && effectiveStep.heap && Object.keys(effectiveStep.heap).some(k => effectiveStep.heap[k].fields && 'next' in effectiveStep.heap[k].fields)));
 
-  // Collect string-list row aliases (e.g., `j` in `for c, j in enumerate(strs)`) so we don't duplicate them as separate strips
+  // Collect string-list & 2D-matrix row aliases (e.g., `j` in `enumerate(strs)` or `row` in `enumerate(rows)`) so they aren't duplicated
   const stringListRowAliases = new Set<string>();
+  const matrixRowAliases = new Set<string>();
   const renderedStringNames = new Set<string>();
   if (!hasTrie && !hasTree && !hasLinkedList) {
     for (const vis of effectiveStep.visualizations) {
-      if (vis.type === 'Array' && vis.details && isStringList(vis.details.value)) {
+      if (vis.type === 'Array' && vis.details && Array.isArray(vis.details.value)) {
         const sem = step.semanticMemory?.[vis.details.name];
         const role = sem?.primaryContainerRole;
         if (role !== 'STACK' && role !== 'QUEUE' && role !== 'DEQUE' && role !== 'HEAP') {
-          const analysis = analyzeStringListFrame(vis.details.name, vis.details.value, activeLocals, code || '', currentLineCode);
-          Object.keys(analysis.rowAliasToIndex).forEach((alias) => stringListRowAliases.add(alias));
+          if (isStringList(vis.details.value)) {
+            const analysis = analyzeStringListFrame(vis.details.name, vis.details.value, activeLocals, code || '', currentLineCode);
+            Object.keys(analysis.rowAliasToIndex).forEach((alias) => stringListRowAliases.add(alias));
+          } else if (vis.details.value.some((r: any) => Array.isArray(r))) {
+            const analysis = analyze2DGridFrame(vis.details.name, vis.details.value, activeLocals, code || '', currentLineCode);
+            Object.keys(analysis.rowAliasToIndex).forEach((alias) => matrixRowAliases.add(alias));
+          }
         }
       }
     }
@@ -252,6 +258,10 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                   );
                 }
 
+                if (matrixRowAliases.has(vis.details.name)) {
+                  return null;
+                }
+
                 return (
                   <ArrayVisualizer 
                     key={`arr-${keyBase}`} 
@@ -259,6 +269,7 @@ export default function VisualizationCanvas({ step, steps = [], currentStepIdx =
                     locals={activeLocals} 
                     isCurrentlyIterated={isCurrentlyIterated}
                     isDimmed={isDimmed}
+                    code={code || ''}
                     currentLineCode={currentLineCode}
                     visualType={vis.type}
                   />

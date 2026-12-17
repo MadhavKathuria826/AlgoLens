@@ -224,14 +224,26 @@ export function extractSlices(
   return results;
 }
 
-export interface StringListBindings {
+export interface Grid2DBindings<T = any> {
   rowPointers: Record<number, string[]>;
   rowAliases: Record<number, string[]>;
   rowAliasToIndex: Record<string, number>;
   colPointers: Record<number, string[]>;
+  rowVarNames: string[];
+  colVarNames: string[];
   accessedCells: { row: number; col: number; expr: string }[];
   outOfBoundsCells: { row: number; col: number; expr: string }[];
   rowSlices: SliceAccess[];
+  comparison: {
+    leftVal: T | null;
+    rightVal: T | null;
+    leftLabel: string;
+    rightLabel: string;
+    matched: boolean;
+  } | null;
+}
+
+export interface StringListBindings extends Omit<Grid2DBindings<string>, 'comparison' | 'rowVarNames' | 'colVarNames'> {
   comparison: {
     leftChar: string | null;
     rightChar: string | null;
@@ -241,15 +253,23 @@ export interface StringListBindings {
   } | null;
 }
 
-export function analyzeStringListFrame(
-  listName: string,
-  strings: string[],
+function rowsMatch(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, idx) => rowsMatch(item, b[idx]));
+  }
+  return false;
+}
+
+export function analyze2DGridFrame<T extends string | any[]>(
+  gridName: string,
+  rows: T[],
   locals: Record<string, any>,
   code: string,
   currentLineCode: string
-): StringListBindings {
+): Grid2DBindings {
   const lengths = buildLengthsMap(locals);
-  const maxLen = strings.reduce((m, s) => Math.max(m, s.length), 0);
+  const maxLen = rows.reduce((m, r) => Math.max(m, r?.length ?? 0), 0);
 
   const rowPointers: Record<number, string[]> = {};
   const rowAliases: Record<number, string[]> = {};
@@ -262,36 +282,36 @@ export function analyzeStringListFrame(
   const rowVarNames = new Set<string>();
   const colVarNames = new Set<string>();
 
-  // 1. Inspect full code for `for c, j in enumerate(listName)` and `for c in range(len(listName))`
+  // 1. Inspect full code for `for c, row in enumerate(gridName)` and `for c in range(len(gridName))`
   if (code) {
-    const enumRegex = new RegExp(`for\\s+([a-zA-Z_]\\w*)\\s*,\\s*([a-zA-Z_]\\w*)\\s+in\\s+enumerate\\(\\s*${listName}\\s*\\)`, 'g');
+    const enumRegex = new RegExp(`for\\s+([a-zA-Z_]\\w*)\\s*,\\s*([a-zA-Z_]\\w*)\\s+in\\s+enumerate\\(\\s*${gridName}\\s*\\)`, 'g');
     let m: RegExpExecArray | null;
     while ((m = enumRegex.exec(code)) !== null) {
       const idxVar = m[1];
       const itemVar = m[2];
       rowVarNames.add(idxVar);
       const rIdx = toIntIfNumeric(locals?.[idxVar]);
-      if (rIdx !== null && rIdx >= 0 && rIdx < strings.length && locals?.[itemVar] === strings[rIdx]) {
+      if (rIdx !== null && rIdx >= 0 && rIdx < rows.length && rowsMatch(locals?.[itemVar], rows[rIdx])) {
         rowAliasToIndex[itemVar] = rIdx;
         if (!rowAliases[rIdx]) rowAliases[rIdx] = [];
         rowAliases[rIdx].push(itemVar);
       }
     }
 
-    const rangeRegex = new RegExp(`for\\s+([a-zA-Z_]\\w*)\\s+in\\s+range\\(\\s*len\\(\\s*${listName}\\s*\\)`, 'g');
+    const rangeRegex = new RegExp(`for\\s+([a-zA-Z_]\\w*)\\s+in\\s+range\\(\\s*len\\(\\s*${gridName}\\s*\\)`, 'g');
     while ((m = rangeRegex.exec(code)) !== null) {
       rowVarNames.add(m[1]);
     }
   }
 
-  // Fallback alias match for `item = listName[idx]` if enumerate wasn't matched
+  // Fallback alias match for `item = gridName[idx]` if enumerate wasn't matched
   if (locals && Object.keys(rowAliasToIndex).length === 0 && code) {
-    const assignRegex = new RegExp(`([a-zA-Z_]\\w*)\\s*=\\s*${listName}\\[([^\\]]+)\\]`, 'g');
+    const assignRegex = new RegExp(`([a-zA-Z_]\\w*)\\s*=\\s*${gridName}\\[([^\\]]+)\\]`, 'g');
     let m: RegExpExecArray | null;
     while ((m = assignRegex.exec(code)) !== null) {
       const alias = m[1];
       const rIdx = evaluateIntExpr(m[2], locals, lengths);
-      if (rIdx !== null && rIdx >= 0 && rIdx < strings.length && locals[alias] === strings[rIdx]) {
+      if (rIdx !== null && rIdx >= 0 && rIdx < rows.length && rowsMatch(locals[alias], rows[rIdx])) {
         rowAliasToIndex[alias] = rIdx;
         if (!rowAliases[rIdx]) rowAliases[rIdx] = [];
         rowAliases[rIdx].push(alias);
@@ -299,11 +319,11 @@ export function analyzeStringListFrame(
     }
   }
 
-  // 2. Scan code for 2D accesses: `listName[rowExpr][colExpr]` and `listName[rowExpr][s:e]`
+  // 2. Scan code for 2D accesses: `gridName[rowExpr][colExpr]` and `gridName[rowExpr][s:e]`
   const scanLineFor2D = (lineStr: string, recordAccess: boolean) => {
     if (!lineStr) return;
-    // Slice: listName[rowExpr][start:end]
-    const slice2D = new RegExp(`\\b${listName}\\[([^\\]:]+)\\]\\[([^\\]]*:[^\\]]*)\\]`, 'g');
+    // Slice: gridName[rowExpr][start:end]
+    const slice2D = new RegExp(`\\b${gridName}\\[([^\\]:]+)\\]\\[([^\\]]*:[^\\]]*)\\]`, 'g');
     let m: RegExpExecArray | null;
     while ((m = slice2D.exec(lineStr)) !== null) {
       const rExpr = m[1].trim();
@@ -312,27 +332,27 @@ export function analyzeStringListFrame(
       rVars.forEach((v) => v !== 'len' && rowVarNames.add(v));
 
       const rIdx = evaluateIntExpr(rExpr, locals, lengths);
-      if (rIdx === null || rIdx < 0 || rIdx >= strings.length) continue;
+      if (rIdx === null || rIdx < 0 || rIdx >= rows.length) continue;
 
       if (recordAccess) {
         const parts = sBody.split(':');
         const startRaw = parts[0]?.trim() || '';
         const endRaw = parts[1]?.trim() || '';
-        const strLen = strings[rIdx].length;
+        const rowLen = rows[rIdx]?.length ?? 0;
         let start = startRaw ? evaluateIntExpr(startRaw, locals, lengths) : 0;
-        let end = endRaw ? evaluateIntExpr(endRaw, locals, lengths) : strLen;
+        let end = endRaw ? evaluateIntExpr(endRaw, locals, lengths) : rowLen;
         if (start !== null && end !== null) {
-          if (start < 0) start = Math.max(0, strLen + start);
-          if (end < 0) end = Math.max(0, strLen + end);
-          start = Math.max(0, Math.min(strLen, start));
-          end = Math.max(start, Math.min(strLen, end));
-          rowSlices.push({ target: listName, rowIdx: rIdx, start, end, expr: `${listName}[${rExpr}][${sBody}]` });
+          if (start < 0) start = Math.max(0, rowLen + start);
+          if (end < 0) end = Math.max(0, rowLen + end);
+          start = Math.max(0, Math.min(rowLen, start));
+          end = Math.max(start, Math.min(rowLen, end));
+          rowSlices.push({ target: gridName, rowIdx: rIdx, start, end, expr: `${gridName}[${rExpr}][${sBody}]` });
         }
       }
     }
 
-    // 2D cell: listName[rowExpr][colExpr]
-    const cell2D = new RegExp(`\\b${listName}\\[([^\\]:]+)\\]\\[([^\\]:]+)\\]`, 'g');
+    // 2D cell: gridName[rowExpr][colExpr]
+    const cell2D = new RegExp(`\\b${gridName}\\[([^\\]:]+)\\]\\[([^\\]:]+)\\]`, 'g');
     while ((m = cell2D.exec(lineStr)) !== null) {
       const rExpr = m[1].trim();
       const cExpr = m[2].trim();
@@ -341,16 +361,16 @@ export function analyzeStringListFrame(
 
       const rIdx = evaluateIntExpr(rExpr, locals, lengths);
       const cIdx = evaluateIntExpr(cExpr, locals, lengths);
-      if (rIdx !== null && rIdx >= 0 && rIdx < strings.length && recordAccess) {
+      if (rIdx !== null && rIdx >= 0 && rIdx < rows.length && recordAccess) {
         if (rExpr !== String(rIdx)) {
           if (!rowPointers[rIdx]) rowPointers[rIdx] = [];
           rowPointers[rIdx].push(rExpr);
         }
         if (cIdx !== null && cIdx >= 0) {
-          if (cIdx < strings[rIdx].length) {
-            accessedCells.push({ row: rIdx, col: cIdx, expr: `${listName}[${rExpr}][${cExpr}]` });
+          if (cIdx < (rows[rIdx]?.length ?? 0)) {
+            accessedCells.push({ row: rIdx, col: cIdx, expr: `${gridName}[${rExpr}][${cExpr}]` });
           } else {
-            outOfBoundsCells.push({ row: rIdx, col: cIdx, expr: `${listName}[${rExpr}][${cExpr}]` });
+            outOfBoundsCells.push({ row: rIdx, col: cIdx, expr: `${gridName}[${rExpr}][${cExpr}]` });
           }
           if (cExpr !== String(cIdx) && cIdx <= maxLen) {
             if (!colPointers[cIdx]) colPointers[cIdx] = [];
@@ -360,19 +380,19 @@ export function analyzeStringListFrame(
       }
     }
 
-    // 1D row access: listName[rowExpr] (not followed by [)
-    const row1D = new RegExp(`\\b${listName}\\[([^\\]:]+)\\](?!\\[)`, 'g');
+    // 1D row access: gridName[rowExpr] (not followed by [)
+    const row1D = new RegExp(`\\b${gridName}\\[([^\\]:]+)\\](?!\\[)`, 'g');
     while ((m = row1D.exec(lineStr)) !== null) {
       const rExpr = m[1].trim();
       (rExpr.match(/[a-zA-Z_]\w*/g) || []).forEach((v) => v !== 'len' && rowVarNames.add(v));
       const rIdx = evaluateIntExpr(rExpr, locals, lengths);
-      if (rIdx !== null && rIdx >= 0 && rIdx < strings.length && recordAccess && rExpr !== String(rIdx)) {
+      if (rIdx !== null && rIdx >= 0 && rIdx < rows.length && recordAccess && rExpr !== String(rIdx)) {
         if (!rowPointers[rIdx]) rowPointers[rIdx] = [];
         rowPointers[rIdx].push(rExpr);
       }
     }
 
-    // Row alias character access: j[colExpr]
+    // Row alias element access: row[colExpr]
     for (const [alias, rIdx] of Object.entries(rowAliasToIndex)) {
       const aliasRegex = new RegExp(`\\b${alias}\\[([^\\]:]+)\\]`, 'g');
       while ((m = aliasRegex.exec(lineStr)) !== null) {
@@ -380,7 +400,7 @@ export function analyzeStringListFrame(
         (cExpr.match(/[a-zA-Z_]\w*/g) || []).forEach((v) => v !== 'len' && colVarNames.add(v));
         const cIdx = evaluateIntExpr(cExpr, locals, lengths);
         if (cIdx !== null && cIdx >= 0 && recordAccess) {
-          if (cIdx < strings[rIdx].length) {
+          if (cIdx < (rows[rIdx]?.length ?? 0)) {
             accessedCells.push({ row: rIdx, col: cIdx, expr: `${alias}[${cExpr}]` });
           } else {
             outOfBoundsCells.push({ row: rIdx, col: cIdx, expr: `${alias}[${cExpr}]` });
@@ -402,7 +422,7 @@ export function analyzeStringListFrame(
   if (locals) {
     for (const rVar of rowVarNames) {
       const rIdx = toIntIfNumeric(locals[rVar]);
-      if (rIdx !== null && rIdx >= 0 && rIdx < strings.length) {
+      if (rIdx !== null && rIdx >= 0 && rIdx < rows.length) {
         if (!rowPointers[rIdx]) rowPointers[rIdx] = [];
         rowPointers[rIdx].push(rVar);
       }
@@ -422,21 +442,21 @@ export function analyzeStringListFrame(
   for (const r in rowAliases) rowAliases[r] = Array.from(new Set(rowAliases[r]));
   for (const c in colPointers) colPointers[c] = Array.from(new Set(colPointers[c]));
 
-  // 4. Detect active character comparison on currentLineCode (e.g., j[i] != strs[c-1][i])
-  let comparison: StringListBindings['comparison'] = null;
+  // 4. Detect active cell comparison on currentLineCode (e.g., row[i] != rows[c-1][i])
+  let comparison: Grid2DBindings['comparison'] = null;
   if (currentLineCode && (currentLineCode.includes('!=') || currentLineCode.includes('=='))) {
     if (accessedCells.length >= 2) {
       const a = accessedCells[0];
       const b = accessedCells[1];
-      const leftChar = strings[a.row]?.[a.col] ?? null;
-      const rightChar = strings[b.row]?.[b.col] ?? null;
-      if (leftChar !== null && rightChar !== null) {
+      const leftVal = rows[a.row]?.[a.col] ?? null;
+      const rightVal = rows[b.row]?.[b.col] ?? null;
+      if (leftVal !== null && rightVal !== null) {
         comparison = {
-          leftChar,
-          rightChar,
+          leftVal,
+          rightVal,
           leftLabel: a.expr,
           rightLabel: b.expr,
-          matched: leftChar === rightChar,
+          matched: leftVal === rightVal,
         };
       }
     }
@@ -447,9 +467,39 @@ export function analyzeStringListFrame(
     rowAliases,
     rowAliasToIndex,
     colPointers,
+    rowVarNames: Array.from(rowVarNames),
+    colVarNames: Array.from(colVarNames),
     accessedCells,
     outOfBoundsCells,
     rowSlices,
     comparison,
+  };
+}
+
+export function analyzeStringListFrame(
+  listName: string,
+  strings: string[],
+  locals: Record<string, any>,
+  code: string,
+  currentLineCode: string
+): StringListBindings {
+  const res = analyze2DGridFrame(listName, strings, locals, code, currentLineCode);
+  return {
+    rowPointers: res.rowPointers,
+    rowAliases: res.rowAliases,
+    rowAliasToIndex: res.rowAliasToIndex,
+    colPointers: res.colPointers,
+    accessedCells: res.accessedCells,
+    outOfBoundsCells: res.outOfBoundsCells,
+    rowSlices: res.rowSlices,
+    comparison: res.comparison
+      ? {
+          leftChar: String(res.comparison.leftVal),
+          rightChar: String(res.comparison.rightVal),
+          leftLabel: res.comparison.leftLabel,
+          rightLabel: res.comparison.rightLabel,
+          matched: res.comparison.matched,
+        }
+      : null,
   };
 }
