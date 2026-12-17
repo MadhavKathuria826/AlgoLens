@@ -14,12 +14,14 @@ Provides:
 import os
 import sys
 import ast
+import math
 import time
 import copy
 import inspect
 import io
 import contextlib
 import traceback
+from collections import deque
 from typing import Dict, Any, List, Optional, Tuple, Set
 
 # Ensure backend directory is in sys.path
@@ -79,12 +81,14 @@ class PythonObjectRegistry:
         if isinstance(val, int):
             return PrimitiveValue(type_name="int", value=val)
         if isinstance(val, float):
+            if math.isinf(val) or math.isnan(val):
+                return PrimitiveValue(type_name="float", value=str(val))
             return PrimitiveValue(type_name="float", value=val)
         if isinstance(val, str):
             return PrimitiveValue(type_name="string", value=val)
 
         # Reference / Container Types
-        if isinstance(val, (list, dict, set, tuple)):
+        if isinstance(val, (list, deque, dict, set, tuple)):
             py_id = id(val)
             if py_id in self._id_to_obj_id:
                 return ObjectRef(object_id=self._id_to_obj_id[py_id])
@@ -95,14 +99,8 @@ class PythonObjectRegistry:
             self._tracked_objects[obj_id] = val
 
             fields: Dict[str, UniversalValue] = {}
-            if isinstance(val, list):
-                type_name = "list"
-                for i, elem in enumerate(val):
-                    fields[str(i)] = self.to_universal_value(elem)
-                fields["length"] = PrimitiveValue(type_name="int", value=len(val))
-                self._snapshots[obj_id] = [fields[str(i)] for i in range(len(val))]
-            elif isinstance(val, tuple):
-                type_name = "tuple"
+            if isinstance(val, (list, deque, tuple)):
+                type_name = "deque" if isinstance(val, deque) else ("tuple" if isinstance(val, tuple) else "list")
                 for i, elem in enumerate(val):
                     fields[str(i)] = self.to_universal_value(elem)
                 fields["length"] = PrimitiveValue(type_name="int", value=len(val))
@@ -201,7 +199,7 @@ class PythonObjectRegistry:
     def detect_mutations(self):
         """Scans tracked objects and emits OBJECT_MUTATE events for any modified state."""
         for obj_id, live_obj in list(self._tracked_objects.items()):
-            if isinstance(live_obj, list):
+            if isinstance(live_obj, (list, deque)):
                 old_snap = self._snapshots[obj_id]
                 new_snap = [self.to_universal_value(elem) for elem in live_obj]
                 if new_snap != old_snap:
@@ -496,11 +494,11 @@ class _PythonTracer:
 
         # Scan local variables
         for name, val in list(frame.f_locals.items()):
-            # Filter internal symbols, synthetic comprehension locals, typing aliases, and functions/classes
+            # Filter internal symbols, synthetic comprehension locals, typing aliases, and functions/routines/classes
             if (
                 name.startswith("__")
                 or name.startswith(".")
-                or inspect.isfunction(val)
+                or inspect.isroutine(val)
                 or inspect.isclass(val)
                 or inspect.ismodule(val)
                 or getattr(val, "__module__", "") == "typing"

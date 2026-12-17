@@ -153,9 +153,37 @@ We have successfully built and integrated the complete **Trie (Prefix Tree)** vi
 
 ---
 
+## 6.8. Universal Event Runtime & Dual-Language Architecture (Branch v2.0)
+
+AlgoLens v2.0 formalizes execution tracing behind a language-agnostic **Universal Event Protocol** (`runtime_contract.py`, `event_models.py`, `state_reducer.py`, `event_to_step_adapter.py`):
+1. **Python Runtime Producer (`python_producer.py`) & Sandboxing (`isolated_python_runner.py`)**:
+   - Runs traced user Python inside an isolated subprocess with OS resource limits, scrubbed environment, network/subprocess lockdown, and strict timeout/`max_events` ceilings.
+   - Emits deterministic synthetic object IDs (`obj_0`, `obj_1`, ...) with mutation tracking for `list`, `deque`, `tuple`, `dict`, `set`, and custom class instances (`TreeNode`, `ListNode`, `TrieNode`).
+   - Skips synthetic comprehension/generator frames (`<genexpr>`, `<listcomp>`, `<dictcomp>`, `<setcomp>`) and binds Python locals to their enclosing function/module scope so nested loop variables remain visible across iterations.
+   - Allows safe DSA stdlib imports (`heapq`, `typing`, `collections`, `math`) in `parser.py` and pre-populates standard `typing` annotations (`List`, `Dict`, `Set`, `Tuple`, `Optional`, `Any`, `Union`, `Sequence`, `Mapping`, `Callable`).
+2. **Native C++ Runtime Pipeline (`native_runner.py`, `cpp_instrumentor.py`, `compilation_cache.py`)**:
+   - Compiles and runs instrumented C++ programs with a deterministic compilation cache (`compilation_cache.py`) and falls back to `cpp_interpreter.py` when native compilation is unavailable.
+3. **Reversible Playback & Production Middleware**:
+   - `playback_engine.py` supports deterministic forward/reverse stepping and arbitrary seek via `UniversalStateReducer`.
+   - `main.py` enforces GZip response compression (`minimum_size=1000`), `X-Request-ID` correlation, and structured execution telemetry, backed by GitHub Actions CI (`.github/workflows/ci.yml`), `Dockerfile`, and `render.yaml`.
+
+---
+
+## 6.9. String, `List[str]`, and 2D Matrix Visualizers (Branch v2.0)
+
+1. **Shared 2D Grid & Subscript Analysis (`stringAnalysis.ts`)**:
+   - Pure recursive-descent integer expression evaluator (`evaluateIntExpr`), subscript/slice parsers (`extractSubscripts`, `extractSlices`), and `analyze2DGridFrame` for detecting `enumerate` row aliases, row/column pointers, out-of-bounds `END` accesses, slices, and `==`/`!=` comparisons.
+2. **`StringVisualizer.tsx`**:
+   - **String List Mode (`List[str]`)**: Stacked 2D character grid with `row \ col` headers, row/column pointer badges, match/mismatch glows, `END` OOB cells, and slice preview pills.
+   - **Single String Mode (`str`)**: Indexed character strip with pointer tracking, slice highlights, and explicit `""` empty-string badges.
+3. **1D & 2D `ArrayVisualizer.tsx` Alignment**:
+   - Upgraded 1D arrays and 2D numeric matrices (`isMatrix`) to share the glass card layout, `row \ col` coordinate grid, match/mismatch glows, slice previews, and nested container resolution (`EventToStepAdapter._resolve_container_value`), while removing redundant `Running State` cards and deduplicating `enumerate` row aliases in `VisualizationCanvas.tsx`.
+
+---
+
 ## 7. Upcoming Roadmap
 
-With AVL Trees, Red-Black Trees, Dynamic Programming, and Trie Subsystems fully integrated, the next planned targets are:
+With AVL Trees, Red-Black Trees, Dynamic Programming, Tries, the v2.0 Universal Event Runtime, and String/Matrix Visualizers integrated, the next planned targets are:
 * **Graph Subsystem**: Building dynamic Adjacency List / Matrix classifiers and BFS/DFS traversal animators.
 * **Pointer & Reference Vector Arrows**: Visual arrows for multi-variable memory aliases in Linked Lists and Trees.
 * **Client-Side Pyodide (Wasm) Engine**: Zero-latency in-browser Python execution step tracing.

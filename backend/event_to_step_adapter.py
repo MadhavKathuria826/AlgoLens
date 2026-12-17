@@ -59,7 +59,7 @@ class EventToStepAdapter:
             if obj_id in visited or depth > 10:
                 return obj_id
             next_visited = visited | {obj_id}
-            if heap_obj.type_name in ("list", "tuple"):
+            if heap_obj.type_name in ("list", "tuple", "deque"):
                 len_field = heap_obj.fields.get("length")
                 length = len_field.value if hasattr(len_field, "value") else (int(len_field) if len_field is not None else 0)
                 return [
