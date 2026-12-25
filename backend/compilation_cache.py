@@ -333,12 +333,20 @@ class CompilationCache:
             return count
 
     def _safe_remove_dir(self, path: str):
-        """Removes a directory with retry logic and read-only clearing for Windows."""
+        """Removes a directory with retry logic and read-only clearing (POSIX- and Windows-safe)."""
         import stat
+
+        def _make_removable(p: str):
+            try:
+                mode = os.stat(p).st_mode
+                extra = stat.S_IRWXU if os.path.isdir(p) else (stat.S_IRUSR | stat.S_IWUSR)
+                os.chmod(p, mode | extra)
+            except Exception:
+                pass
 
         def _on_rm_error(func, p, exc_info):
             try:
-                os.chmod(p, stat.S_IWRITE)
+                _make_removable(p)
                 func(p)
             except Exception:
                 pass
@@ -348,19 +356,13 @@ class CompilationCache:
 
         for attempt in range(5):
             try:
-                # Clear read-only flags on all files and subdirs
+                # Ensure owner has write (and on POSIX, read/traverse) permissions before removal
                 for root, dirs, files in os.walk(path):
-                    for f in files:
-                        try:
-                            os.chmod(os.path.join(root, f), stat.S_IWRITE)
-                        except Exception:
-                            pass
                     for d in dirs:
-                        try:
-                            os.chmod(os.path.join(root, d), stat.S_IWRITE)
-                        except Exception:
-                            pass
-                os.chmod(path, stat.S_IWRITE)
+                        _make_removable(os.path.join(root, d))
+                    for f in files:
+                        _make_removable(os.path.join(root, f))
+                _make_removable(path)
 
                 shutil.rmtree(path, onerror=_on_rm_error)
                 if not os.path.exists(path):
