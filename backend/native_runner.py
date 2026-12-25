@@ -220,8 +220,24 @@ class SubprocessExecutionBackend(NativeExecutionBackend):
         exec_ms = (time.perf_counter() - t_exec_start) * 1000.0
         events, user_stdout = _demultiplex_output(run_res.stdout if run_res else "", event_prefix, max_events)
 
+        # On POSIX/Linux, a user `main()` returning a non-zero int (e.g. `return 42;`)
+        # exits with code 0..255 even when execution succeeded. Only treat non-zero exits
+        # as failures when the process crashed (negative signal code) or never emitted a
+        # FRAME_POP event completing execution.
+        completed_normally = (
+            run_res is not None
+            and (
+                run_res.returncode == 0
+                or (
+                    run_res.returncode > 0
+                    and len(events) > 0
+                    and (events[-1].event_type == "FRAME_POP" or len(events) >= max_events)
+                )
+            )
+        )
+
         return NativeExecutionResult(
-            success=(run_res is not None and run_res.returncode == 0),
+            success=completed_normally,
             events=events,
             user_stdout=user_stdout,
             compiler_diagnostics="",
@@ -231,7 +247,7 @@ class SubprocessExecutionBackend(NativeExecutionBackend):
             execution_time_ms=exec_ms,
             total_time_ms=compiled.compile_time_ms + exec_ms,
             instrumented_code=compiled.instrumented_code,
-            error_message=None if (run_res and run_res.returncode == 0) else f"Runtime process exited with code {run_res.returncode if run_res else -1}"
+            error_message=None if completed_normally else f"Runtime process exited with code {run_res.returncode if run_res else -1}"
         )
 
 

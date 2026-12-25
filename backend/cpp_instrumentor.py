@@ -295,7 +295,7 @@ class CPPInstrumentor:
                 f"    AL_PROG_START(\"{entry_func}\", 1);\n"
                 f"{call_code}"
                 f"}}\n\n"
-                f"int main() {{\n    return algolens_entry();\n}}\n"
+                f"int main() {{\n    algolens_entry();\n    return 0;\n}}\n"
             )
         else:
             driver = export_decl + "AL_EXPORT int algolens_entry() {\n    return 0;\n}\n"
